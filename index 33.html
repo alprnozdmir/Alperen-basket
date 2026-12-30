@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Basket analiz</title>
+<style>
+body{margin:0 auto;max-width:520px;padding:12px;background:#0a101c;color:#eef2f8;font:15px system-ui,sans-serif}
+input,select,button{box-sizing:border-box;width:100%;padding:10px;margin:3px 0;font:inherit;color:inherit;background:#172133;border:1px solid #34435e;border-radius:10px}
+.row{display:flex;gap:6px;align-items:center}.on{background:#63d29b;color:#08130e;font-weight:700}
+.card{background:#172133;border-radius:14px;padding:12px;margin:8px 0;min-width:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid .card{margin:0}
+.big{font-size:1.6rem;font-weight:800;color:#63d29b}small{color:#a8b4c8}
+.head{display:flex;justify-content:space-between;text-align:center;font-weight:800}.head div{width:45%}.head img{height:52px;display:block;margin:auto}
+table{width:100%;border-collapse:collapse;font-size:.85rem}td{padding:7px 2px;border-top:1px solid #2b3850}
+.court{position:relative;aspect-ratio:10/17;background:#06202a;border:2px solid #56707a}
+.court i{position:absolute;left:30%;width:40%;aspect-ratio:1;border:2px solid #56707a;border-radius:50%;top:38%}
+.court hr{position:absolute;top:50%;width:100%;margin:0;border:1px solid #56707a}
+.p{position:absolute;width:34%;transform:translate(-50%,-50%);text-align:center;font-size:.8rem}
+.p b{display:block;background:#000b;border-radius:6px;padding:3px}
+</style></head><body>
+<div id="home">
+<details class="card"><summary>Kurulum rehberi</summary>
+<p><b>API anahtarları</b></p><ol>
+<li>SportAPI (NBA, EuroLeague): <a style="color:#63d29b" href="https://sportapi.ai/authorize">sportapi.ai/authorize</a> adresinde üye ol, API keys sayfasından sk_live_ ile başlayan anahtarı kopyala.</li>
+<li>Highlightly (diğer ligler): <a style="color:#63d29b" href="https://highlightly.net">highlightly.net</a> adresinde üye ol, Basketball API ücretsiz plan anahtarını kopyala.</li>
+<li>Oranlar için anahtar gerekmez.</li></ol>
+<p><b>GitHub’a yükleme</b></p><ol>
+<li>github.com/signup adresinden üye ol.</li>
+<li>github.com/new adresinde adı basket, türü Public olan depo aç.</li>
+<li>“uploading an existing file” bağlantısıyla index.html dosyasını yükle, Commit changes’e bas.</li>
+<li>Settings → Pages: Deploy from a branch, main, / (root), Save.</li>
+<li>Birkaç dakika sonra KULLANICIADIN.github.io/basket/ adresini aç, Paylaş → Ana Ekrana Ekle.</li></ol>
+<p>Anahtarları yalnızca uygulamadaki kutulara yaz, dosyanın içine yazma.</p></details>
+<div class="row"><select id="lg"><option value="sport">NBA, EuroLeague vb. (SportAPI)</option><option value="basketball">Diğer ligler (Highlightly)</option></select><input id="date" type="date" aria-label="Tarih"></div>
+<input id="key" type="password" placeholder="Highlightly API anahtarı"><input id="key2" type="password" placeholder="SportAPI anahtarı"><small id="quota"></small>
+<input id="season" type="number" value="2026" aria-label="Sezon">
+<button id="load" class="on">Günün maçları</button><button id="demo">Örnek ekranı gör</button><button id="card">Tahmin karnesi</button>
+<details class="card"><summary>Harcama takibi</summary><input id="limit" inputmode="decimal" placeholder="Haftalık sınır (TL)">
+<div class="row"><input id="stake" inputmode="decimal" placeholder="Yatırılan"><input id="ret" inputmode="decimal" placeholder="Dönen (0)"></div>
+<button id="addbet">Kaydet</button><button id="undo">Son kaydı sil</button><p id="money"></p></details>
+<details class="card"><summary>Yedek</summary><button id="export">Yedeği indir</button><label>Yedekten geri yükle<input id="import" type="file" accept=".json"></label><p id="backup"></p></details>
+<select id="league" aria-label="Lig" hidden></select><p id="msg" role="status"></p><div id="list"></div></div>
+<div id="match"></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const nm=t=>t.displayName||t.name;
+$('date').value=new Date().toLocaleDateString('sv');
+try{$('key').value=localStorage.getItem('hlkey')||'';$('key2').value=localStorage.getItem('sakey')||''}catch(e){}
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
+const write=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const LIMIT={highlightly:95,sportapi:950};
+const day=()=>new Date().toISOString().slice(0,10);
+const used=p=>{const u=read('say:'+p,{});return u.d===day()?u.n:0};
+function quota(){$('quota').textContent=`Bugün bu telefondan: Highlightly ${used('highlightly')}/95, SportAPI ${used('sportapi')}/950`}
+async function call(p,url,key){
+  const until=read('blok:'+p,0);
+  if(Date.now()<until)throw new Error(p+' limiti doldu, '+new Date(until).toLocaleString('tr')+' sonrasına kadar istek gönderilmiyor');
+  const midnight=new Date().setUTCHours(24,0,0,0);
+  if(used(p)>=LIMIT[p]){write('blok:'+p,midnight);throw new Error(p+' günlük sınırına yaklaşıldı, istek durduruldu')}
+  write('say:'+p,{d:day(),n:used(p)+1});quota();
+  const r=await fetch(url,{headers:{'X-Api-Key':key,...(p==='highlightly'?{'x-rapidapi-key':key}:{})}}).then(x=>x);
+  if(r.status===429){const w=+r.headers.get('Retry-After');write('blok:'+p,w?Date.now()+w*1000:midnight);throw new Error(p+' limiti doldu, istek gönderme durduruldu')}
+  if(r.headers.get('x-ratelimit-remaining')==='0'||r.headers.get('x-ratelimit-requests-remaining')==='0')write('blok:'+p,midnight);
+  if(!r.ok)throw new Error(p+' hata kodu '+r.status);
+  return r.json();
+}
+const conv=g=>{const q=i=>`${g.home.periods[i]} - ${g.away.periods[i]}`,t=x=>({id:x.id,name:x.name,logo:x.logo_url});
+  return{id:g.id,date:g.start,league:{name:g.league.name,slug:g.league.slug},homeTeam:t(g.home),awayTeam:t(g.away),state:{description:/^(FT|AOT)$/.test(g.status)?'Finished':g.status,score:{q1:q(0),q2:q(1),q3:q(2),q4:q(3),current:`${g.home.score} - ${g.away.score}`}}}};
+async function cached(p,url,key,keep){
+  const hit=keep&&read('c:'+url);
+  if(hit&&Date.now()-hit.t<216e5)return hit.d;
+  const out=await call(p,url,key);if(keep)write('c:'+url,{t:Date.now(),d:out});return out;
+}
+async function sport(path,q){
+  const base='https://sportapi.ai/api/basketball/',key=$('key2').value.trim(),get=(u,keep)=>cached('sportapi',base+u,key,keep);
+  if(path.startsWith('/box-score/')){
+    const j=await get('games/'+path.split('/')[2]+'/players',true);
+    return['home','away'].map(side=>({team:{id:j.game[side].id},players:j.data[side].filter(x=>!x.dnp).map(x=>({player:x.player,statistics:[['Minutes',x.minutes],['Points',x.pts],['Rebounds',x.reb],['Assists',x.ast]].map(([name,value])=>({name,value}))}))}));
+  }
+  if(path.startsWith('/matches/'))return[conv((await get('games/'+path.split('/')[2])).data)];
+  if(q.date)return(await get('games/date/'+q.date+'?tz=Europe/Istanbul')).data.map(conv);
+  if(q.offset)return[];
+  const side=q.homeTeamId?'home':'away',id=q[side+'TeamId'],y=+q.season;
+  const j=await get(`teams/${id}/games?season=${y}-${String(y+1).slice(2)}&limit=200`,true);
+  return j.data.filter(g=>g[side].id===id).map(conv);
+}
+async function api(path,q,host){
+  const h=host||$('lg').value;
+  if(h==='sport')return sport(path,q);
+  const url='https://'+h+'.highlightly.net'+path+(q?'?'+new URLSearchParams(q):'');
+  const keep=(q&&!q.date)||path.startsWith('/box-score'),j=await cached('highlightly',url,$('key').value.trim(),keep);
+  return j.data||j;
+}
+function parse(m){
+  const s=m.state&&m.state.score||m.score||{},p=x=>String(x||'').split('-').map(Number);
+  let h,a,H,A;
+  if(Array.isArray(s.homeTeam)){h=s.homeTeam;a=s.awayTeam;const t=x=>x.reduce((n,v)=>n+v,0);H=t(h);A=t(a)}
+  else{const q=p(s.q1),w=p(s.q2),f=p(s.current);const u=p(s.q3),v=p(s.q4);h=[q[0],w[0],u[0],v[0]];a=[q[1],w[1],u[1],v[1]];H=f[0];A=f[1]}
+  if(!/finish|final/i.test(m.state&&m.state.description||'')||!(h[0]>0&&a[1]>0))return;
+  return{hid:m.homeTeam.id,aid:m.awayTeam.id,hq:h,aq:a,id:m.id,date:m.date,hn:nm(m.homeTeam),an:nm(m.awayTeam),H,A,q1:h[0]+a[0],half:h[0]+h[1]+a[0]+a[1],total:H+A};
+}
+async function games(team,side,host){
+  let all=[];
+  for(let offset=0;offset<300;offset+=100){
+    const d=await api('/matches',{[side+'TeamId']:team.id,season:$('season').value,limit:100,offset},host);
+    all=all.concat(d);if(d.length<100||(host||$('lg').value)==='sport')break;
+  }
+  return all.map(parse).filter(Boolean).map(g=>({...g,won:side==='home'?g.H>g.A:g.A>g.H}));
+}
+const recent=(a,n)=>[...a].sort((x,y)=>y.date.localeCompare(x.date)).slice(0,n);
+async function five(team,all){
+  if($('lg').value==='basketball'||!all.length)return[];
+  const out=[],last=recent(all,5);
+  for(const [gi,g] of last.entries())(function walk(o,t){
+    if(!o||typeof o!=='object')return;
+    if(o.team)t=o.team.id;else if(o.players&&o.id)t=o.id;
+    if(o.player&&o.statistics){
+      if(t&&t!==team.id)return;
+      const v=re=>+((o.statistics.find(s=>re.test(s.name))||{}).value)||0;
+      out.push({gi,name:o.player.name,no:o.player.jersey||'',min:parseFloat(v(/minutes/i)),s:v(/^(total )?points$/i),r:v(/^(total )?rebounds$/i),a:v(/^assists$/i)});return;
+    }
+    Object.values(o).forEach(x=>walk(x,t));
+  })(await api('/box-score/'+g.id));
+  const P={};
+  for(const p of out){if(!(p.min>0||p.s||p.r||p.a))continue;const q=P[p.name]=P[p.name]||{name:p.name,no:p.no,n:0,min:0,s:0,r:0,a:0,now:false};q.n++;q.min+=p.min||0;q.s+=p.s;q.r+=p.r;q.a+=p.a;if(p.gi===0)q.now=true}
+  return Object.values(P).filter(p=>p.now).map(p=>({...p,min:p.min/p.n,s:(p.s/p.n).toFixed(1),r:(p.r/p.n).toFixed(1),a:(p.a/p.n).toFixed(1)})).sort((x,y)=>y.min-x.min||y.s-x.s).slice(0,5);
+}
+const avg=(a,k)=>a.reduce((t,x)=>t+x[k],0)/a.length;
+const table=(title,team,a)=>`<div class="card"><b>${esc(team)}: ${title}</b><table>${a.map(g=>`<tr><td>${new Date(g.date).toLocaleDateString('tr',{day:'2-digit',month:'2-digit'})}</td><td>${esc(g.hn)}</td><td><b>${g.H}-${g.A}</b></td><td>${esc(g.an)}</td><td>${g.won?'✅':'❌'}</td></tr>`).join('')}</table></div>`;
+const pts=(g,home,k)=>{const q=home?g.hq:g.aq;return k==='q1'?q[0]:k==='half'?q[0]+q[1]:home?g.H:g.A};
+const wavg=(list,f)=>{let t=0,w=0;recent(list,10).forEach((g,i)=>{const c=.85**i;t+=c*f(g);w+=c});return t/w};
+const est2=(x,y,k)=>(wavg(x,g=>pts(g,true,k))+wavg(y,g=>pts(g,true,k)))/2+(wavg(y,g=>pts(g,false,k))+wavg(x,g=>pts(g,false,k)))/2;
+async function backtest(hh,host){
+  const err={q1:[0,0],half:[0,0],total:[0,0]};let n=0;
+  for(const g of recent(hh,10)){
+    if(n>=5)break;
+    const x=hh.filter(z=>z.date<g.date);if(x.length<5)continue;
+    const y=(await games({id:g.aid},'away',host)).filter(z=>z.date<g.date);if(y.length<5)continue;
+    n++;
+    for(const k in err){
+      const real=g[k];
+      err[k][0]+=Math.abs(est2(x,y,k)-real);
+      err[k][1]+=Math.abs((avg(recent(x,10),k)+avg(recent(y,10),k))/2-real);
+    }
+  }
+  if(!n)return'Test için yeterli geçmiş maç yok.';
+  return`${n} maçta ortalama sapma (sayı):<br>`+[['q1','1.Ç'],['half','1. devre'],['total','Maç']].map(([k,t])=>`${t}: yeni ${(err[k][0]/n).toFixed(1)}, basit ortalama ${(err[k][1]/n).toFixed(1)}`).join('<br>');
+}
+function show(d){
+  const{m,hh,ha,ah,aa,hp,ap}=d,H=nm(m.homeTeam),A=nm(m.awayTeam),x=recent(hh,10),y=recent(aa,10);
+  $('home').hidden=true;
+  const head=`<button id="back">‹ Maçlar</button>${d.demo?'<p class="card">Örnek veri: sayılar uydurmadır.</p>':''}<div class="card head">${[m.homeTeam,m.awayTeam].map(t=>`<div>${t.logo?`<img src="${esc(t.logo)}" alt="">`:''}${esc(nm(t))}</div>`).join('')}</div>`;
+  if(x.length<3||y.length<3){$('match').innerHTML=head+'<p>Analiz için yeterli biten maç yok.</p>';bind();return}
+  const win=Math.round(Math.min(.95,Math.max(.05,(wavg(x,g=>+g.won)+1-wavg(y,g=>+g.won))/2))*100);
+  const card=(t,k)=>{const v=[...x,...y].map(g=>g[k]);return`<div class="card"><small>${t}</small><div class="big">${est2(x,y,k).toFixed(1)}</div><small>Son maçlarda ${Math.min(...v)}–${Math.max(...v)}</small></div>`};
+  const odds=`<div class="card"><small id="src">Oran (elle de yazabilirsin)</small>${['Açılış','Kapanış'].map(l=>`<div class="row"><span style="width:90px">${l}</span><input data-o="${l}1" inputmode="decimal" placeholder="Ev"><input data-o="${l}2" inputmode="decimal" placeholder="Dep"></div>`).join('')}</div>`;
+  const spot=[[25,8],[75,8],[50,19],[25,32],[75,32]];
+  const court=`<div class="court"><hr><i></i>${[hp,ap].map((list,side)=>list.map((p,i)=>`<div class="p" style="left:${spot[i][0]}%;top:${side?100-spot[i][1]:spot[i][1]}%"><b>${esc(p.no)} ${esc(p.name)}</b><small>${p.s} sy ${p.r} rb ${p.a} as${p.n?' ('+p.n+' maç)':''}</small></div>`).join('')).join('')}</div><small>Üstte ${esc(H)}, altta ${esc(A)}. Değerler son 5 maçtaki oynadığı maçların ortalaması. Son maçta oynayanlardan en çok süre alan 5 oyuncu; resmi ilk 5 olmayabilir.</small>`;
+  const h2h=recent([...hh.filter(g=>g.an===A),...ha.filter(g=>g.hn===A)],10);
+  const quarters=(team,list,side)=>`<div class="card"><b>${esc(team)}</b><table><tr><td></td><td>1.Ç</td><td>2.Ç</td><td>3.Ç</td><td>4.Ç</td></tr>${[['Attığı',side],['Yediği',side==='hq'?'aq':'hq']].map(([t,k])=>`<tr><td>${t}</td>${[0,1,2,3].map(i=>{const v=list.map(g=>g[k][i]).filter(Number.isFinite);return`<td>${v.length?(v.reduce((a,b)=>a+b,0)/v.length).toFixed(1):'-'}</td>`}).join('')}</tr>`).join('')}</table></div>`;
+  const lines=`<div class="card"><b>Barem kontrolü</b>${[['q1','1. çeyrek'],['half','1. devre'],['total','Maç']].map(([k,t])=>`<div class="row"><span style="width:90px">${t}</span><input data-line="${k}" inputmode="decimal" placeholder="Barem"></div><small data-res="${k}"></small>`).join('')}</div>`;
+  const tired=[[H,[...hh,...ha]],[A,[...ah,...aa]]].filter(([,l])=>l.length&&new Date(m.date)-new Date(recent(l,1)[0].date)<36*36e5).map(([t])=>`<div class="card">⚠️ ${esc(t)} arka arkaya maç oynuyor, yorgun olabilir.</div>`).join('');
+  const tabs={
+    'Özet':`<div class="card"><small>Maç sonucu</small><div class="big">${win>=50?esc(H):esc(A)} %${Math.max(win,100-win)}</div><small>Ev %${win}, deplasman %${100-win}</small></div><div class="grid">${card('1. çeyrek toplam','q1')}${card('1. devre toplam','half')}${card('Maç toplam','total')}</div>${tired}${lines}<button id="test">Geçmiş testi (yaklaşık 10 istek)</button><p id="testres"></p>${odds}<small>Tahminler son maç ortalamalarıdır, garanti vermez.</small>`,
+    'Karşılaştırma':table('son 5',H,recent([...hh,...ha],5))+table('son 5',A,recent([...ah,...aa],5))+table('iç saha',H,recent(hh,5))+table('deplasman',A,recent(aa,5)),
+    'Çeyrekler':quarters(H+' (evinde)',x,'hq')+quarters(A+' (deplasmanda)',y,'aq'),
+    'H2H':h2h.length?table('aralarındaki maçlar',H,h2h):'<p>Bu sezon aralarında biten maç yok.</p>',
+    'Kadro':hp.length||ap.length?court:'<p>Bu maç için kadro verisi yok.</p>'};
+  $('match').innerHTML=head+`<div class="row">${Object.keys(tabs).map(t=>`<button data-t="${t}">${t}</button>`).join('')}</div>`+Object.entries(tabs).map(([t,h])=>`<div data-v="${t}">${h}</div>`).join('');
+  const open=t=>{document.querySelectorAll('[data-v]').forEach(e=>e.hidden=e.dataset.v!==t);document.querySelectorAll('[data-t]').forEach(e=>e.className=e.dataset.t===t?'on':'')};
+  document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>open(b.dataset.t));open('Özet');
+  document.querySelectorAll('[data-o]').forEach(i=>{const k='oran'+m.id+i.dataset.o;try{i.value=localStorage.getItem(k)||''}catch(e){}i.oninput=()=>{try{localStorage.setItem(k,i.value)}catch(e){}}});
+  const karne=read('karne',{}),old=karne[m.id],saved=read('barem'+m.id,{});
+  const save=()=>{
+    if(d.demo||!(new Date(m.date)>Date.now()))return;
+    const est=k=>+est2(x,y,k).toFixed(1);
+    karne[m.id]={host:d.host,date:m.date,name:H+' - '+A,home:win>=50,q1:est('q1'),half:est('half'),total:est('total'),lines:saved};write('karne',karne);
+  };
+  document.querySelectorAll('[data-line]').forEach(i=>{
+    const k=i.dataset.line,res=document.querySelector(`[data-res="${k}"]`);
+    const draw=()=>{const v=parseFloat(i.value.replace(',','.'));const n=a=>a.filter(g=>g[k]>v).length;const e=est2(x,y,k),sure=Math.min(x.length,y.length)>=5&&Math.abs(e-v)>={q1:3,half:5,total:8}[k];res.textContent=v?`${sure?(e>v?'ÜST':'ALT'):'Emin değilim'}. Üstü gelen: ${H} ${n(x)}/${x.length}, ${A} ${n(y)}/${y.length}`:''};
+    i.value=saved[k]||'';draw();
+    i.oninput=()=>{saved[k]=i.value;write('barem'+m.id,saved);draw();save()};
+  });
+  save();
+  $('test').onclick=async()=>{const o=$('testres');if(d.demo){o.textContent='Örnek ekranda test yok.';return}o.textContent='Hesaplanıyor…';try{o.innerHTML=await backtest(hh,d.host)}catch(e){o.textContent='Test yapılamadı: '+e.message}};
+  bind();
+  if(!d.demo&&m.league&&m.league.name==='NBA')fillOdds(m).catch(()=>{$('src')&&($('src').textContent='Oran alınamadı, elle yazabilirsin')});
+}
+async function fillOdds(m){
+  const get=async u=>{const r=await fetch('https://therundown.io/api/v2/public/'+u);if(!r.ok)throw 0;return r.json()};
+  const src=$('src'),key=x=>x.toLowerCase().replace(/[^a-z0-9]/g,'');
+  const same=e=>Math.abs(new Date(e.event_date)-new Date(m.date))<72e5&&[[m.homeTeam,'is_home'],[m.awayTeam,'is_away']].every(([t,f])=>e.teams_normalized.some(x=>x[f]&&key(nm(t)).includes(key(x.mascot))));
+  let e=(await get('odds/4')).events.find(same),close=e&&e.markets;
+  if(!e){
+    const f=((await get('schedule/4')).finals||[]).find(same);
+    if(f){e=(await get('schedule/4/events/'+f.event_id)).event;close=e.closing_markets}
+  }
+  if(!e){src.textContent='Bu maç için oran yok, elle yazabilirsin';return}
+  [['Açılış',e.opening_markets],['Kapanış',close]].forEach(([label,list])=>{
+    const ml=(list||[]).find(x=>x.market_id===1&&x.period_id===0);if(!ml)return;
+    [m.homeTeam,m.awayTeam].forEach((t,i)=>{
+      const mascot=e.teams_normalized.find(x=>i?x.is_away:x.is_home).mascot;
+      const p=ml.participants.find(x=>key(x.name).includes(key(mascot)));
+      const price=p&&Object.values((p.lines[0]||{}).prices||{}).map(v=>v.price).find(v=>Math.abs(v)>=100);
+      const input=document.querySelector(`[data-o="${label}${i+1}"]`);
+      if(price&&input&&!input.value)input.value=(price>0?1+price/100:1+100/-price).toFixed(2);
+    });
+  });
+  src.textContent='ABD bahis sitesi oranı (iddaa değil). Maç bitmediyse “Kapanış” şu anki orandır.';
+}
+function bind(){$('back').onclick=()=>{$('match').innerHTML='';$('home').hidden=false}}
+async function openMatch(m,btn){
+  const old=btn.textContent;btn.textContent='Yükleniyor…';
+  try{
+    const h=m.homeTeam,a=m.awayTeam;
+    const hh=await games(h,'home'),ha=await games(h,'away'),ah=await games(a,'home'),aa=await games(a,'away');
+    let hp=[],ap=[];
+    try{hp=await five(h,[...hh,...ha]);ap=await five(a,[...ah,...aa])}catch(e){}
+    const before=l=>l.filter(g=>g.date<m.date);
+    show({m,hh:before(hh),ha:before(ha),ah:before(ah),aa:before(aa),hp,ap,host:$('lg').value});
+  }catch(e){$('msg').textContent='Veri alınamadı: '+e.message}
+  btn.textContent=old;
+}
+$('lg').onchange=$('date').onchange=()=>{$('list').innerHTML='';$('league').hidden=true};
+$('load').onclick=async()=>{
+  $('list').innerHTML='';$('league').hidden=true;
+  if(!$($('lg').value==='sport'?'key2':'key').value){$('msg').textContent='Önce API anahtarını girin.';return}
+  try{localStorage.setItem('hlkey',$('key').value.trim());localStorage.setItem('sakey',$('key2').value.trim())}catch(e){}
+  $('msg').textContent='Maçlar yükleniyor…';
+  try{
+    let d=[];
+    for(let offset=0;offset<1000;offset+=100){
+      const part=await api('/matches',{date:$('date').value,timezone:'Europe/Istanbul',limit:100,offset});
+      d=d.concat(part);if(part.length<100||$('lg').value==='sport')break;
+    }
+    $('msg').textContent=d.length?'':'Bu tarihte maç bulunamadı.';
+    const lig=m=>$('lg').value==='nba'?'NBA':[m.country&&m.country.name,m.league&&(m.league.name||m.league)].filter(Boolean).join(': ')||'Diğer';
+    const sel=$('league');
+    sel.innerHTML='<option value="">Tüm ligler ('+d.length+' maç)</option>'+[...new Set(d.map(lig))].sort().map(n=>`<option>${esc(n)}</option>`).join('');
+    sel.hidden=!d.length;
+    (sel.onchange=()=>{
+      $('list').innerHTML='';
+      d.filter(m=>!sel.value||lig(m)===sel.value).sort((a,b)=>isFav(b)-isFav(a)).forEach(m=>{const b=document.createElement('button');b.textContent=(isFav(m)?'⭐ ':'')+nm(m.homeTeam)+' - '+nm(m.awayTeam);if(!sel.value)b.textContent+=' ('+lig(m)+')';b.onclick=()=>openMatch(m,b);$('list').append(b)});
+    })();
+  }catch(e){$('msg').textContent='Veri alınamadı: '+e.message}
+};
+$('card').onclick=async()=>{
+  $('home').hidden=true;
+  $('match').innerHTML='<button id="back">‹ Maçlar</button><p>Sonuçlar kontrol ediliyor…</p>';bind();
+  const karne=read('karne',{});
+  for(const[id,e]of Object.entries(karne)){
+    if(e.result||new Date(e.date)>Date.now())continue;
+    try{const g=parse([].concat(await api('/matches/'+id,null,e.host))[0]);if(g)e.result=g}catch(err){}
+  }
+  write('karne',karne);
+  let ok=0,all=0;
+  const mark=v=>{all++;if(v)ok++;return v?'✅':'❌'};
+  const rows=Object.values(karne).sort((a,b)=>b.date.localeCompare(a.date)).map(e=>{
+    const r=e.result;
+    if(!r)return`<div class="card">${esc(e.name)}<br><small>Sonuç bekleniyor</small></div>`;
+    const part=[['q1','1.Ç'],['half','1. devre'],['total','Maç']].map(([k,t])=>{const l=parseFloat(String(e.lines[k]||'').replace(',','.'));return`${t}: tahmin ${e[k]}, sonuç ${r[k]} ${l&&r[k]!==l&&e[k]!==l?mark((e[k]>l)===(r[k]>l)):''}`}).join('<br>');
+    return`<div class="card"><b>${esc(e.name)}</b><br>Kazanan ${mark(e.home===(r.H>r.A))}<br>${part}</div>`;
+  }).join('');
+  $('match').innerHTML=`<button id="back">‹ Maçlar</button><div class="card"><div class="big">${all?Math.round(ok/all*100)+'%':'-'}</div><small>${ok}/${all} tahmin tuttu</small></div>${rows||'<p>Henüz kayıt yok. Başlamamış bir maçı açınca tahmin kaydedilir.</p>'}`;bind();
+};
+quota();
+const isFav=m=>{const f=read('fav',[]);return+(f.includes(nm(m.homeTeam))||f.includes(nm(m.awayTeam)))};
+const num=v=>Math.max(0,parseFloat(String(v).replace(',','.'))||0);
+function money(){
+  const b=read('bets',[]),sum=(l,k)=>l.reduce((t,x)=>t+x[k],0),week=sum(b.filter(x=>Date.now()-x.t<6048e5),'s'),lim=read('limit',0),net=sum(b,'r')-sum(b,'s');
+  $('limit').value=lim||'';
+  $('money').textContent=`Son 7 gün yatırılan: ${week.toFixed(2)} TL. Toplam net: ${net.toFixed(2)} TL.${lim&&week>=lim?' ⚠️ Haftalık sınırına ulaştın, bu hafta oynama.':''}`;
+}
+money();
+$('limit').onchange=()=>{write('limit',num($('limit').value));money()};
+$('addbet').onclick=()=>{const st=num($('stake').value);if(!st)return;write('bets',[...read('bets',[]),{t:Date.now(),s:st,r:num($('ret').value)}]);$('stake').value=$('ret').value='';money()};
+$('undo').onclick=()=>{write('bets',read('bets',[]).slice(0,-1));money()};
+const saveable=k=>/^(karne|bets|limit|fav)$|^(barem|oran)/.test(k);
+$('export').onclick=()=>{
+  const o={};for(const k in localStorage)if(saveable(k))o[k]=localStorage.getItem(k);
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:'application/json'}));a.download='basket-yedek.json';a.click();
+};
+$('import').onchange=async e=>{
+  try{const o=JSON.parse(await e.target.files[0].text());for(const k in o)if(saveable(k))localStorage.setItem(k,o[k]);money();$('backup').textContent='Yedek yüklendi.'}
+  catch(err){$('backup').textContent='Dosya okunamadı.'}
+};
+const base=show;
+show=function(d){
+  base(d);
+  const{m}=d,box=document.createElement('div');
+  const favs=()=>read('fav',[]);
+  box.innerHTML=`<div class="row">${[m.homeTeam,m.awayTeam].map(t=>`<button data-fav="${esc(nm(t))}"></button>`).join('')}</div>
+  <div class="card"><button id="live">Canlı skoru yenile (1 istek)</button><div id="liveout"></div></div>
+  <div class="card"><button id="stand">Puan durumu</button><div id="standout"></div></div>`;
+  $('match').append(box);
+  const draw=()=>box.querySelectorAll('[data-fav]').forEach(b=>b.textContent=(favs().includes(b.dataset.fav)?'★ ':'☆ ')+b.dataset.fav);
+  box.querySelectorAll('[data-fav]').forEach(b=>b.onclick=()=>{const f=favs(),n=b.dataset.fav;write('fav',f.includes(n)?f.filter(x=>x!==n):[...f,n]);draw()});
+  draw();
+  $('live').onclick=async()=>{
+    const o=$('liveout');if(d.demo){o.textContent='Örnek ekranda canlı veri yok.';return}
+    try{
+      const g=[].concat(await api('/matches/'+m.id,null,d.host))[0],st=g.state||{},c=st.score||{};
+      const has=v=>/^\d+ - \d+$/.test(v);
+      const per=Array.isArray(c.homeTeam)?c.homeTeam.map((v,i)=>v+' - '+(c.awayTeam||[])[i]):[c.q1,c.q2,c.q3,c.q4];
+      const total=Array.isArray(c.homeTeam)?[c.homeTeam,c.awayTeam].map(a=>a.reduce((x,y)=>x+y,0)).join(' - '):c.current;
+      o.innerHTML=`<div class="big">${has(total)?total:'Skor yok'}</div>${esc(st.description||'')}<br>${per.map((v,i)=>has(v)?`${i+1}.Ç ${v}`:'').filter(Boolean).join(' | ')}`;
+    }catch(e){o.textContent='Veri alınamadı: '+e.message}
+  };
+  $('stand').onclick=async()=>{
+    const o=$('standout');
+    if(d.demo||d.host!=='sport'){o.textContent='Puan durumu yalnızca SportAPI liglerinde var.';return}
+    try{
+      const j=await cached('sportapi','https://sportapi.ai/api/basketball/standings/'+encodeURIComponent(m.league.slug),$('key2').value.trim(),true);
+      const mine=[m.homeTeam.id,m.awayTeam.id];
+      o.innerHTML=j.data.map(g=>`<b>${esc(g.group||m.league.name)}</b><table><tr><td>#</td><td>Takım</td><td>G-M</td><td>Son 10</td></tr>${g.table.map(r=>`<tr${mine.includes(r.team.id)?' class="on"':''}><td>${r.position}</td><td>${esc(r.team.name)}</td><td>${r.won}-${r.lost}</td><td>${esc(r.last10||'-')}</td></tr>`).join('')}</table>`).join('');
+    }catch(e){o.textContent='Veri alınamadı: '+e.message}
+  };
+};
+$('demo').onclick=()=>{
+  const g=(i,home)=>{const H=104+i*3,A=109-i*2,won=home?H>A:A>H;return{hid:1,aid:2,hq:[27+i,28,26,H-81-i],aq:[25+i*2,26,27,A-78-i*2],date:`2026-12-${20-i*2}`,hn:home?'Örnek A':'Rakip',an:home?'Rakip':'Örnek B',H,A,won,q1:52+i*3,half:108+i*2,total:H+A}};
+  const set=h=>[0,1,2,3,4].map(i=>g(i,h));
+  const p=s=>[1,2,3,4,5].map(i=>({name:'Oyuncu '+s+i,no:i,s:24-i*3,r:9-i,a:i+1}));
+  show({demo:1,m:{id:'demo',homeTeam:{name:'Örnek A'},awayTeam:{name:'Örnek B'}},hh:set(true),ha:[],ah:[],aa:set(false),hp:p('A'),ap:p('B')});
+};
+</script></body></html>
